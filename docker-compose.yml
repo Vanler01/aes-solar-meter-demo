@@ -1,0 +1,9 @@
+services:
+  web:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      - meter-db:/app/db   # keeps the SQLite file between restarts
+volumes:
+  meter-db:

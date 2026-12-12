@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AES Solar Meter Demo</title>
+<style>
+  :root { --ink:#1d2433; --muted:#667085; --line:#e4e7ec; --accent:#f59e0b; --bad:#d92d20; --gap:#fde68a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 -apple-system, "Sukhumvit Set", "Segoe UI", sans-serif; color:var(--ink); background:#f8fafc; }
+  header { padding:20px 28px; background:#fff; border-bottom:1px solid var(--line); display:flex; gap:24px; align-items:center; flex-wrap:wrap; }
+  h1 { font-size:20px; margin:0; }
+  label { color:var(--muted); font-size:13px; display:flex; flex-direction:column; gap:4px; }
+  select, input { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  main { padding:20px 28px; display:grid; gap:20px; max-width:1200px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:16px 20px; }
+  .card h2 { font-size:16px; margin:0 0 12px; }
+  canvas { width:100%; height:340px; display:block; }
+  table { border-collapse:collapse; width:100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align:right; padding:6px 10px; border-bottom:1px solid var(--line); }
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--muted); font-weight:600; font-size:13px; }
+  .legend { display:flex; gap:18px; color:var(--muted); font-size:13px; margin-top:8px; flex-wrap:wrap; }
+  .sw { display:inline-block; width:12px; height:12px; border-radius:3px; vertical-align:-1px; margin-right:6px; }
+  .warn { color:var(--bad); }
+  ul { margin:0; padding-left:20px; }
+  #tip { position:fixed; pointer-events:none; background:#1d2433; color:#fff; padding:4px 8px; border-radius:6px; font-size:12px; display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>☀️ Solar Inverter Monitor</h1>
+  <label>อุปกรณ์ (Device)<select id="device"></select></label>
+  <label>จาก (From)<input type="date" id="from"></label>
+  <label>ถึง (To)<input type="date" id="to"></label>
+</header>
+<main>
+  <section class="card">
+    <h2>กำลังไฟ (power_w) ตามเวลา</h2>
+    <canvas id="chart"></canvas>
+    <div class="legend">
+      <span><span class="sw" style="background:var(--accent)"></span>power (W)</span>
+      <span><span class="sw" style="background:var(--bad)"></span>status ≠ OK (FAULT / ERROR)</span>
+      <span><span class="sw" style="background:var(--gap)"></span>ข้อมูลหาย (gap)</span>
+    </div>
+  </section>
+  <section class="card">
+    <h2>พลังงานรายวัน (kWh)</h2>
+    <table id="daily"><thead><tr>
+      <th>วันที่</th><th>kWh (มิเตอร์สะสม)</th><th>kWh (∫ power, เทียบ)</th><th>ส่วนต่าง</th>
+      <th>จำนวนแถว / 288</th><th>แถว fault</th><th>peak (W)</th>
+    </tr></thead><tbody></tbody></table>
+    <p style="color:var(--muted);font-size:13px;margin:10px 0 0">ใช้ค่ามิเตอร์สะสมเป็นคำตอบ เพราะยังนับต่อแม้แถวหายหรือเซนเซอร์ power เสีย · ส่วนต่างที่ไม่เป็น 0 = มีปัญหาข้อมูลวันนั้น</p>
+  </section>
+  <section class="card">
+    <h2>ข้อมูลผิดปกติที่ตรวจพบ</h2>
+    <ul id="anoms"></ul>
+  </section>
+</main>
+<div id="tip"></div>
+<script>
+// Plain JavaScript + <canvas>: no chart library, so the page works offline and every line can be explained.
+const $ = (id) => document.getElementById(id);
+const fmt = (n, d = 3) => Number(n).toFixed(d);
+let points = [], gaps = [], view = null;
+
+async function api(path) {
+  const r = await fetch(path);
+  if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+  return r.json();
+}
+
+async function init() {
+  const devs = await api('/api/devices');
+  $('device').innerHTML = devs.map(d => `<option>${d.device_id}</option>`).join('');
+  const first = devs[0].first_ts.slice(0, 10), last = devs[0].last_ts.slice(0, 10);
+  $('from').value = first; $('to').value = last;
+  ['device', 'from', 'to'].forEach(id => $(id).addEventListener('change', load));
+  window.addEventListener('resize', draw);
+  load();
+}
+
+async function load() {
+  const dev = $('device').value;
+  try {
+    const [rd, daily, an] = await Promise.all([
+      api(`/api/readings?device_id=${dev}&from=${$('from').value}&to=${$('to').value}`),
+      api(`/api/energy/daily?device_id=${dev}`),
+      api(`/api/anomalies?device_id=${dev}`),
+    ]);
+    points = rd.readings.map(r => ({ t: new Date(r.ts).getTime(), w: r.power_w, s: r.status, ts: r.ts }));
+    gaps = an.gaps.map(g => [new Date(g.after).getTime(), new Date(g.before).getTime()]);
+    draw();
+    renderDaily(daily.days);
+    renderAnoms(an);
+  } catch (e) {
+    $('anoms').innerHTML = `<li class="warn">โหลดข้อมูลไม่ได้: ${e.message}</li>`;
+  }
+}
+
+function draw() {
+  const c = $('chart'), dpr = window.devicePixelRatio || 1;
+  const W = c.clientWidth, H = c.clientHeight;
+  c.width = W * dpr; c.height = H * dpr;
+  const g = c.getContext('2d'); g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
+  if (!points.length) { g.fillText('ไม่มีข้อมูลในช่วงนี้', 20, 20); return; }
+  const pad = { l: 56, r: 12, t: 10, b: 28 };
+  const t0 = points[0].t, t1 = points[points.length - 1].t;
+  const wMax = Math.max(100, ...points.map(p => p.w)) * 1.05;
+  const x = t => pad.l + (t - t0) / Math.max(1, t1 - t0) * (W - pad.l - pad.r);
+  const y = w => H - pad.b - Math.max(0, w) / wMax * (H - pad.t - pad.b);
+  view = { x, y };
+
+  g.font = '12px sans-serif'; g.fillStyle = '#667085'; g.strokeStyle = '#e4e7ec';
+  for (let i = 0; i <= 4; i++) {               // y grid
+    const w = wMax * i / 4, yy = y(w);
+    g.beginPath(); g.moveTo(pad.l, yy); g.lineTo(W - pad.r, yy); g.stroke();
+    g.fillText(Math.round(w) + ' W', 4, yy + 4);
+  }
+  for (let d = new Date(t0); d.getTime() <= t1; d.setHours(d.getHours() + 6)) {  // x labels every 6 h
+    const xx = x(d.getTime());
+    g.fillText(d.getHours() === 0 ? d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short' }) : d.getHours() + ':00', xx - 14, H - 8);
+  }
+  g.fillStyle = 'rgba(253, 230, 138, .7)';     // gaps
+  gaps.forEach(([a, b]) => { if (b >= t0 && a <= t1) g.fillRect(x(a), pad.t, Math.max(3, x(b) - x(a)), H - pad.t - pad.b); });
+
+  g.strokeStyle = '#f59e0b'; g.lineWidth = 1.5; g.beginPath();  // power line, broken at gaps
+  points.forEach((p, i) => {
+    const broken = i > 0 && p.t - points[i - 1].t > 5 * 60 * 1000;
+    (i === 0 || broken) ? g.moveTo(x(p.t), y(p.w)) : g.lineTo(x(p.t), y(p.w));
+  });
+  g.stroke();
+  g.fillStyle = '#d92d20';                     // faults
+  points.filter(p => p.s !== 'OK').forEach(p => { g.beginPath(); g.arc(x(p.t), y(p.w), 3.5, 0, 7); g.fill(); });
+}
+
+$('chart').addEventListener('mousemove', (e) => {
+  if (!view || !points.length) return;
+  const rect = e.target.getBoundingClientRect(), mx = e.clientX - rect.left;
+  let best = points[0];
+  for (const p of points) if (Math.abs(view.x(p.t) - mx) < Math.abs(view.x(best.t) - mx)) best = p;
+  const tip = $('tip');
+  tip.style.display = 'block'; tip.style.left = e.clientX + 12 + 'px'; tip.style.top = e.clientY + 12 + 'px';
+  tip.textContent = `${best.ts.slice(0, 16).replace('T', ' ')} · ${best.w} W · ${best.s}`;
+});
+$('chart').addEventListener('mouseleave', () => $('tip').style.display = 'none');
+
+function renderDaily(days) {
+  $('daily').querySelector('tbody').innerHTML = days.map(d => {
+    const diff = d.kwh - d.kwh_power_integral;
+    const bad = Math.abs(diff) > 0.05;
+    return `<tr><td>${d.date}</td><td><b>${fmt(d.kwh)}</b></td><td>${fmt(d.kwh_power_integral)}</td>
+      <td class="${bad ? 'warn' : ''}">${diff >= 0 ? '+' : ''}${fmt(diff)}</td>
+      <td class="${d.readings !== d.expected_readings ? 'warn' : ''}">${d.readings} / ${d.expected_readings}</td>
+      <td class="${d.fault_readings ? 'warn' : ''}">${d.fault_readings}</td><td>${d.peak_w}</td></tr>`;
+  }).join('');
+}
+
+function renderAnoms(a) {
+  const li = [];
+  a.gaps.forEach(g => li.push(`ข้อมูลหาย ${g.missing_readings} แถว ระหว่าง ${g.after.slice(5, 16)} → ${g.before.slice(5, 16)} (มิเตอร์ยังนับเพิ่ม ${g.kwh_counted_during_gap} kWh)`));
+  if (a.status_not_ok.length) li.push(`status ไม่ใช่ OK ${a.status_not_ok.length} แถว: ${a.status_not_ok[0].at.slice(5, 16)} → ${a.status_not_ok.at(-1).at.slice(5, 16)} (${[...new Set(a.status_not_ok.map(s => s.status))].join(', ')})`);
+  a.negative_power.forEach(n => li.push(`power ติดลบ ${n.power_w} W ที่ ${n.at.slice(5, 16)}`));
+  if (a.counter_vs_power_mismatch.length) li.push(`มิเตอร์สะสมเพิ่มขึ้นแต่ power เป็น 0/ติดลบ ${a.counter_vs_power_mismatch.length} ช่วง → เซนเซอร์ power น่าจะเสีย ไม่ใช่ไฟดับจริง`);
+  a.counter_drops.forEach(d => li.push(`มิเตอร์สะสมลดลง ${d.from} → ${d.to} ที่ ${d.at.slice(5, 16)}`));
+  $('anoms').innerHTML = li.length ? li.map(t => `<li>${t}</li>`).join('') : '<li>ไม่พบ</li>';
+}
+
+init();
+</script>
+</body>
+</html>
