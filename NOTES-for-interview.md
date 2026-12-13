@@ -3,6 +3,7 @@
 ## 0. Before leaving home
 - [ ] `make run` works with Wi-Fi **off** (the page uses no CDN) · laptop charged
 - [ ] Browser tabs ready: `localhost:8000` · `localhost:8000/docs` · `docs/data-notes.md`
+- [ ] Note: `/docs` (Swagger UI) loads its files from a CDN, so it needs internet. Without Wi-Fi, show the API with `curl` instead
 - [ ] Terminal ready with `make test` and one `curl`
 
 ## 1. Problem (1 min)
@@ -47,8 +48,14 @@ CSV ──ingest.py──▶ SQLite (readings) ──FastAPI──▶ JSON API �
 4. A "compare devices" view: kWh per kW installed, so different sizes compare fairly.
 5. Run the Dockerfile and add CI (GitHub Actions running pytest).
 
+## 7. Added the night before (show if time allows)
+- Language switch (Thai / English / Chinese), top right; the choice is remembered.
+- Date pickers only allow days that have data; From can't be after To.
+- Chart time labels are spaced by width, so they don't overlap on narrow screens.
+
 ## Likely questions
 - *"Why not React?"* One page, short deadline, and I must explain every line. Plain JS is enough here.
 - *"What if the counter resets?"* `find_anomalies` flags `counter_drops`. The daily kWh would then need a reset-aware sum (add positive steps only). That isn't needed for this data.
 - *"How much was AI?"* I used Claude Code to write the code faster. I made the decisions and checked the data and numbers myself; see the README.
 - *"Can it handle more data?"* A 1-year synthetic file loads in 1.5 s, and day queries take 5 ms. The weak spot is the year-wide anomalies call (251 ms); the next fix is to limit it by date.
+- *"Does it update in real time?"* Not now: the brief is a fixed 3-day file, and the page reloads data when opened or when a filter changes. For live data: first poll the latest range every 60 s; for real use, the logger sends readings over MQTT into the DB and the server pushes to the page with SSE or WebSocket. The idempotent ingest already handles resent rows.
