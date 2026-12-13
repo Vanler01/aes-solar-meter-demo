@@ -13,7 +13,7 @@
   label { color:var(--muted); font-size:13px; display:flex; flex-direction:column; gap:4px; }
   select, input { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:#fff; }
   main { padding:20px 28px; display:grid; gap:20px; max-width:1200px; }
-  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:16px 20px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:16px 20px; min-width:0; overflow-x:auto; }
   .card h2 { font-size:16px; margin:0 0 12px; }
   canvas { width:100%; height:340px; display:block; }
   table { border-collapse:collapse; width:100%; font-variant-numeric: tabular-nums; }
@@ -117,10 +117,23 @@ function draw() {
     g.beginPath(); g.moveTo(pad.l, yy); g.lineTo(W - pad.r, yy); g.stroke();
     g.fillText(Math.round(w) + ' W', 4, yy + 4);
   }
-  for (let d = new Date(t0); d.getTime() <= t1; d.setHours(d.getHours() + 6)) {  // x labels every 6 h
+  // x labels: pick the smallest hour step that leaves >= 70 px between labels,
+  // so a narrow window shows fewer labels instead of overlapping ones
+  const pxPerHour = (W - pad.l - pad.r) / Math.max(1, (t1 - t0) / 3600000);
+  const step = [1, 2, 3, 6, 12, 24, 48, 72, 168].find(h => h * pxPerHour >= 70) || 168;
+  const d = new Date(t0); d.setMinutes(0, 0, 0);
+  while (d.getTime() < t0 || d.getHours() % Math.min(step, 24) !== 0) d.setHours(d.getHours() + 1);
+  g.textAlign = 'center';
+  let lastRight = -Infinity;
+  for (; d.getTime() <= t1; d.setHours(d.getHours() + step)) {
     const xx = x(d.getTime());
-    g.fillText(d.getHours() === 0 ? d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short' }) : d.getHours() + ':00', xx - 14, H - 8);
+    const label = d.getHours() === 0 ? d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short' }) : d.getHours() + ':00';
+    const half = g.measureText(label).width / 2;
+    if (xx - half < lastRight + 8 || xx + half > W) continue;   // still too close or off the edge: skip
+    g.fillText(label, xx, H - 8);
+    lastRight = xx + half;
   }
+  g.textAlign = 'left';
   g.fillStyle = 'rgba(253, 230, 138, .7)';     // gaps
   gaps.forEach(([a, b]) => { if (b >= t0 && a <= t1) g.fillRect(x(a), pad.t, Math.max(3, x(b) - x(a)), H - pad.t - pad.b); });
 
