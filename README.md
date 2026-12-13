@@ -8,6 +8,7 @@ Small system for the AES internship homework: load solar-inverter readings from 
 
 **Option A, Python (tested)**: needs Python 3.11+
 ```bash
+git clone https://github.com/Vanler01/aes-solar-meter-demo.git && cd aes-solar-meter-demo
 make setup      # or: make setup PY=python3.12  (if your default python3 is very new)
 make run        # http://localhost:8000   (the CSV is loaded automatically on first start)
 make test       # 18 tests
